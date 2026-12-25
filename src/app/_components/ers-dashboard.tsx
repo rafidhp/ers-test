@@ -55,6 +55,7 @@ export function ErsDashboard() {
   const lastAlertSentRef = useRef(0);
   const latestMetricsRef = useRef<PostureMetrics | null>(null);
   const latestStatusRef = useRef<PostureStatus>("idle");
+  const baselineHeadDropRef = useRef<number | null>(null);
 
   const s = settingsQuery.data;
   const thresholds = {
@@ -63,6 +64,7 @@ export function ErsDashboard() {
     maxTorsoAngleDeg: s?.maxTorsoAngleDeg ?? 15,
     baselineNeckAngleDeg: s?.baselineNeckAngleDeg ?? 0,
     baselineShoulderTiltDeg: s?.baselineShoulderTiltDeg ?? 0,
+    baselineHeadDropRatio: baselineHeadDropRef.current,
   };
 
   latestMetricsRef.current = metrics;
@@ -197,6 +199,9 @@ export function ErsDashboard() {
 
   const handleCalibrate = () => {
     if (!metrics) return;
+    if (metrics.headDropRatio !== null) {
+      baselineHeadDropRef.current = metrics.headDropRatio;
+    }
     updateSettings.mutate({
       baselineNeckAngleDeg: metrics.neckAngleDeg,
       baselineShoulderTiltDeg: metrics.shoulderTiltDeg,
@@ -258,6 +263,7 @@ export function ErsDashboard() {
           <PostureCamera
             isActive={isMonitoring}
             status={status}
+            viewMode={metrics?.viewMode ?? null}
             onMetrics={handleMetrics}
           />
         </div>

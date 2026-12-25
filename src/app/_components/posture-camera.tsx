@@ -1,19 +1,66 @@
 "use client";
 
-import {
-  DrawingUtils,
-  FilesetResolver,
-  PoseLandmarker,
-} from "@mediapipe/tasks-vision";
 import { Camera, CameraOff, Loader2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { StatusBadge } from "@/components/status-badge";
 import {
   calculatePostureMetrics,
+  type PoseLandmark,
   type PostureMetrics,
   type PostureStatus,
+  type PostureViewMode,
 } from "@/lib/posture-math";
+
+interface PoseConnection {
+  start: number;
+  end: number;
+}
+
+interface PoseLandmarkerResultLike {
+  landmarks: PoseLandmark[][];
+}
+
+interface PoseLandmarkerInstance {
+  detectForVideo(
+    videoFrame: HTMLVideoElement,
+    timestampMs: number,
+  ): PoseLandmarkerResultLike;
+  close(): void;
+}
+
+interface DrawingUtilsInstance {
+  drawConnectors(
+    landmarks: PoseLandmark[],
+    connections: PoseConnection[],
+    style?: { color?: string; lineWidth?: number },
+  ): void;
+  drawLandmarks(
+    landmarks: PoseLandmark[],
+    style?: { color?: string; radius?: number },
+  ): void;
+}
+
+interface MediaPipeVisionModule {
+  FilesetResolver: {
+    forVisionTasks(basePath?: string): Promise<unknown>;
+  };
+  PoseLandmarker: {
+    POSE_CONNECTIONS: PoseConnection[];
+    createFromOptions(
+      wasmFileset: unknown,
+      options: {
+        baseOptions: {
+          modelAssetPath: string;
+          delegate: "GPU" | "CPU";
+        };
+        runningMode: "VIDEO";
+        numPoses: number;
+      },
+    ): Promise<PoseLandmarkerInstance>;
+  };
+  DrawingUtils: new (ctx: CanvasRenderingContext2D) => DrawingUtilsInstance;
+}
 
 const STATUS_LABEL: Record<PostureStatus, string> = {
   idle: "Kamera Nonaktif",
@@ -32,15 +79,21 @@ const LANDMARK_COLOR: Record<PostureStatus, string> = {
 export function PostureCamera({
   isActive,
   status,
+  viewMode,
   onMetrics,
 }: {
   isActive: boolean;
   status: PostureStatus;
+  viewMode: PostureViewMode | null;
   onMetrics: (metrics: PostureMetrics | null) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const landmarkerRef = useRef<PoseLandmarker | null>(null);
+  const landmarkerRef = useRef<PoseLandmarkerInstance | null>(null);
+  const connectionsRef = useRef<PoseConnection[]>([]);
+  const drawingUtilsCtorRef = useRef<
+    (new (ctx: CanvasRenderingContext2D) => DrawingUtilsInstance) | null
+  >(null);
   const statusRef = useRef<PostureStatus>(status);
   const onMetricsRef = useRef(onMetrics);
 
@@ -66,13 +119,16 @@ export function PostureCamera({
         setErrorMsg(null);
         setIsLoadingModel(true);
 
-        if (!landmarkerRef.current) {
-          const vision = await FilesetResolver.forVisionTasks(
+        if (!landmarkerRef.current || !drawingUtilsCtorRef.current) {
+          const visionPkg =
+            (await import("@mediapipe/tasks-vision")) as unknown as MediaPipeVisionModule;
+
+          const wasmFileset = await visionPkg.FilesetResolver.forVisionTasks(
             "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm",
           );
-          landmarkerRef.current = await PoseLandmarker.createFromOptions(
-            vision,
-            {
+
+          landmarkerRef.current =
+            await visionPkg.PoseLandmarker.createFromOptions(wasmFileset, {
               baseOptions: {
                 modelAssetPath:
                   "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
@@ -80,8 +136,10 @@ export function PostureCamera({
               },
               runningMode: "VIDEO",
               numPoses: 1,
-            },
-          );
+            });
+
+          connectionsRef.current = visionPkg.PoseLandmarker.POSE_CONNECTIONS;
+          drawingUtilsCtorRef.current = visionPkg.DrawingUtils;
         }
 
         if (cancelled) return;
@@ -104,8 +162,9 @@ export function PostureCamera({
         setIsLoadingModel(false);
 
         const ctx = canvas.getContext("2d");
-        if (!ctx) return;
-        const drawingUtils = new DrawingUtils(ctx);
+        const DrawingUtilsCtor = drawingUtilsCtorRef.current;
+        if (!ctx || !DrawingUtilsCtor) return;
+        const drawingUtils = new DrawingUtilsCtor(ctx);
 
         const renderLoop = () => {
           if (cancelled || !video || !canvas || !landmarkerRef.current) return;
@@ -126,17 +185,15 @@ export function PostureCamera({
             const landmarks = result.landmarks[0];
             if (landmarks) {
               const strokeColor = LANDMARK_COLOR[statusRef.current];
-              drawingUtils.drawConnectors(
-                landmarks,
-                PoseLandmarker.POSE_CONNECTIONS,
-                { color: strokeColor, lineWidth: 3 },
-              );
+              drawingUtils.drawConnectors(landmarks, connectionsRef.current, {
+                color: strokeColor,
+                lineWidth: 3,
+              });
               drawingUtils.drawLandmarks(landmarks, {
                 color: strokeColor,
                 radius: 4,
               });
 
-              // Throttle pembaruan state ke ~4 fps agar UI tetap ringan
               if (now - lastEmit > 250) {
                 lastEmit = now;
                 onMetricsRef.current(calculatePostureMetrics(landmarks));
@@ -179,6 +236,11 @@ export function PostureCamera({
           variant={isActive ? status : "idle"}
           label={isActive ? STATUS_LABEL[status] : "Kamera Nonaktif"}
         />
+        {isActive && viewMode ? (
+          <span className="rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-xs">
+            POV: {viewMode === "side" ? "Samping" : "Depan"}
+          </span>
+        ) : null}
       </div>
 
       <div className="relative aspect-4/3 w-full">
