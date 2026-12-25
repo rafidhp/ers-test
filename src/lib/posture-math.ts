@@ -12,10 +12,9 @@ export type PostureAlertType =
 
 export interface PostureMetrics {
   viewMode: PostureViewMode;
-  neckAngleDeg: number;
+  neckAngleDeg: number | null;
   shoulderTiltDeg: number;
   torsoAngleDeg: number | null;
-  // Rasio jarak vertikal telinga-ke-bahu dibanding lebar bahu (khusus POV depan)
   headDropRatio: number | null;
 }
 
@@ -25,7 +24,6 @@ export interface PostureThresholds {
   maxTorsoAngleDeg: number;
   baselineNeckAngleDeg: number;
   baselineShoulderTiltDeg: number;
-  // Nilai opsional jika suatu saat ingin disimpan ke DB
   baselineHeadDropRatio?: number | null;
 }
 
@@ -53,9 +51,9 @@ export function calculatePostureMetrics(
     return null;
   }
 
-  // Jarak horizontal bahu (besar = POV depan, kecil = POV samping)
   const shoulderDx = rightShoulder.x - leftShoulder.x;
   const shoulderDy = rightShoulder.y - leftShoulder.y;
+  const shoulderDz = Math.abs(leftShoulder.z - rightShoulder.z);
   const shoulderWidthX = Math.abs(shoulderDx);
   const shoulderWidth2D = Math.hypot(shoulderDx, shoulderDy);
 
@@ -65,37 +63,44 @@ export function calculatePostureMetrics(
   const shoulderMidY = (leftShoulder.y + rightShoulder.y) / 2;
 
   const neckDx = earMidX - shoulderMidX;
-  const neckDy = shoulderMidY - earMidY; // positif ke atas
+  const neckDy = shoulderMidY - earMidY;
   const neckLength = Math.max(Math.hypot(neckDx, neckDy), 0.001);
 
-  // Heuristik POV: jika lebar bahu horizontal < 55% panjang leher–bahu, anggap POV samping
+  // Deteksi POV lebih stabil: gabungkan rasio lebar bahu + selisih kedalaman (z)
+  const shoulderRatio = shoulderWidthX / neckLength;
   const viewMode: PostureViewMode =
-    shoulderWidthX / neckLength < 0.55 ? "side" : "front";
+    shoulderRatio < 0.72 || shoulderDz > 0.18 ? "side" : "front";
 
-  // Kemiringan bahu kiri–kanan (hanya valid di POV depan)
+  // Kemiringan bahu kiri–kanan hanya valid di POV depan
   const rawShoulderTilt = Math.abs(toDeg(Math.atan2(shoulderDy, shoulderDx)));
   const normalizedShoulderTilt =
     rawShoulderTilt > 90 ? Math.abs(180 - rawShoulderTilt) : rawShoulderTilt;
   const shoulderTiltDeg = viewMode === "front" ? normalizedShoulderTilt : 0;
 
-  // Sudut leher terhadap sumbu vertikal (telinga -> bahu)
-  let neckAngleDeg = Math.abs(
-    toDeg(Math.atan2(neckDx, Math.max(neckDy, 0.001))),
-  );
+  let neckAngleDeg: number | null = null;
 
-  // Di POV samping, gunakan telinga yang paling jelas terlihat agar lebih stabil
   if (viewMode === "side") {
+    // Pilih sisi (telinga + bahu) yang paling menghadap kamera
     const leftVis = leftEar.visibility ?? 0;
     const rightVis = rightEar.visibility ?? 0;
-    const activeEar = leftVis >= rightVis ? leftEar : rightEar;
-    const activeShoulder = leftVis >= rightVis ? leftShoulder : rightShoulder;
-    const sideDx = activeEar.x - activeShoulder.x;
-    const sideDy = activeShoulder.y - activeEar.y;
-    neckAngleDeg = Math.abs(toDeg(Math.atan2(sideDx, Math.max(sideDy, 0.001))));
+    const bestVis = Math.max(leftVis, rightVis);
+
+    // Jika wajah/telinga tertutup atau membelakangi kamera, jangan paksakan angka
+    if (bestVis >= 0.45) {
+      const useLeft = leftVis >= rightVis;
+      const activeEar = useLeft ? leftEar : rightEar;
+      const activeShoulder = useLeft ? leftShoulder : rightShoulder;
+      const sideDx = activeEar.x - activeShoulder.x;
+      const sideDy = activeShoulder.y - activeEar.y;
+      neckAngleDeg = Math.abs(
+        toDeg(Math.atan2(sideDx, Math.max(sideDy, 0.01))),
+      );
+    }
+  } else {
+    neckAngleDeg = Math.abs(toDeg(Math.atan2(neckDx, Math.max(neckDy, 0.01))));
   }
 
   // Rasio tinggi kepala–bahu (khusus POV depan untuk mendeteksi merunduk lurus ke depan)
-  // Jika menunduk/merunduk, posisi telinga/hidung mendekati atau bahkan di bawah garis bahu
   let headDropRatio: number | null = null;
   if (viewMode === "front" && shoulderWidth2D > 0.05) {
     const headRefY = nose ? (earMidY + nose.y) / 2 : earMidY;
@@ -116,13 +121,14 @@ export function calculatePostureMetrics(
     const torsoDx = shoulderMidX - hipMidX;
     const torsoDy = hipMidY - shoulderMidY;
     torsoAngleDeg = Math.abs(
-      toDeg(Math.atan2(torsoDx, Math.max(torsoDy, 0.001))),
+      toDeg(Math.atan2(torsoDx, Math.max(torsoDy, 0.01))),
     );
   }
 
   return {
     viewMode,
-    neckAngleDeg: Number(neckAngleDeg.toFixed(1)),
+    neckAngleDeg:
+      neckAngleDeg !== null ? Number(neckAngleDeg.toFixed(1)) : null,
     shoulderTiltDeg: Number(shoulderTiltDeg.toFixed(1)),
     torsoAngleDeg:
       torsoAngleDeg !== null ? Number(torsoAngleDeg.toFixed(1)) : null,
@@ -138,13 +144,19 @@ export function evaluatePosture(
   const types: PostureAlertType[] = [];
 
   if (metrics.viewMode === "side") {
-    // POV Samping: fokus pada forward head & bungkuk punggung, abaikan bahu kiri-kanan
-    const neckDelta = Math.abs(
-      metrics.neckAngleDeg - thresholds.baselineNeckAngleDeg,
-    );
-    if (neckDelta > thresholds.maxNeckAngleDeg) {
-      issues.push("Kepala terlalu maju ke depan (forward head)");
-      types.push("forward_head");
+    // Jika kepala tidak terbaca jelas saat membelakangi kamera, jangan langsung merah
+    if (metrics.neckAngleDeg !== null) {
+      // Toleransi anatomi natural saat melihat dari samping (jika belum dikalibrasi)
+      const effectiveBaseline =
+        thresholds.baselineNeckAngleDeg > 0
+          ? thresholds.baselineNeckAngleDeg
+          : 14;
+      const neckDelta = Math.abs(metrics.neckAngleDeg - effectiveBaseline);
+
+      if (neckDelta > thresholds.maxNeckAngleDeg) {
+        issues.push("Kepala terlalu maju ke depan (forward head)");
+        types.push("forward_head");
+      }
     }
 
     if (
@@ -156,7 +168,23 @@ export function evaluatePosture(
     }
 
     if (issues.length === 0) {
-      const nearLimit = neckDelta > thresholds.maxNeckAngleDeg * 0.75;
+      if (metrics.neckAngleDeg === null) {
+        return {
+          status: "warning",
+          alertType: null,
+          issues: ["Posisi kepala kurang terlihat jelas dari samping"],
+          message:
+            "Pastikan telinga dan bahu salah satu sisi tetap terlihat kamera.",
+        };
+      }
+
+      const effectiveBaseline =
+        thresholds.baselineNeckAngleDeg > 0
+          ? thresholds.baselineNeckAngleDeg
+          : 14;
+      const neckDelta = Math.abs(metrics.neckAngleDeg - effectiveBaseline);
+      const nearLimit = neckDelta > thresholds.maxNeckAngleDeg * 0.78;
+
       return {
         status: nearLimit ? "warning" : "ideal",
         alertType: null,
@@ -167,10 +195,10 @@ export function evaluatePosture(
       };
     }
   } else {
-    // POV Depan: cek kemiringan bahu, kemiringan leher, DAN merunduk lurus ke depan
-    const neckDelta = Math.abs(
-      metrics.neckAngleDeg - thresholds.baselineNeckAngleDeg,
-    );
+    const neckDelta =
+      metrics.neckAngleDeg !== null
+        ? Math.abs(metrics.neckAngleDeg - thresholds.baselineNeckAngleDeg)
+        : 0;
     const shoulderDelta = Math.abs(
       metrics.shoulderTiltDeg - thresholds.baselineShoulderTiltDeg,
     );
@@ -185,7 +213,6 @@ export function evaluatePosture(
       types.push("shoulder_tilt");
     }
 
-    // Cek merunduk lurus ke depan (kepala turun mendekati garis bahu)
     const baselineDrop = thresholds.baselineHeadDropRatio ?? 0.55;
     if (
       metrics.headDropRatio !== null &&
@@ -228,29 +255,6 @@ export function evaluatePosture(
     issues,
     message: `${issues.join(" & ")}. Segera tegakkan badan Anda.`,
   };
-}
-
-export function playReminderBeep() {
-  if (typeof window === "undefined") return;
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext })
-        .webkitAudioContext;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.value = 587.33;
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.35);
-  } catch {
-    // Abaikan jika browser memblokir autoplay audio
-  }
 }
 
 export function formatDuration(totalSec: number): string {

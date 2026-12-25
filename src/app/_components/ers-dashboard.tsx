@@ -7,10 +7,15 @@ import { AlertBanner } from "@/components/alert-banner";
 import { Button } from "@/components/ui/button";
 import {
   evaluatePosture,
-  playReminderBeep,
   type PostureMetrics,
   type PostureStatus,
 } from "@/lib/posture-math";
+import {
+  playReminderChime,
+  registerReminderServiceWorker,
+  showDeviceNotification,
+  unlockNotificationAudio,
+} from "@/lib/posture-notification";
 import { api } from "@/trpc/react";
 
 import { PostureCamera } from "./posture-camera";
@@ -86,6 +91,10 @@ export function ErsDashboard() {
     }
   };
 
+  useEffect(() => {
+    void registerReminderServiceWorker();
+  }, []);
+
   // Loop 1 detik untuk menghitung durasi sesi & memicu reminder
   useEffect(() => {
     if (!isMonitoring) return;
@@ -117,7 +126,11 @@ export function ErsDashboard() {
           setAlertCount((p) => p + 1);
 
           if (s?.soundEnabled ?? true) {
-            playReminderBeep();
+            playReminderChime();
+          }
+
+          if (s?.browserNotificationEnabled) {
+            void showDeviceNotification("Pengingat Postur ERS", ev.message);
           }
 
           if (
@@ -134,7 +147,7 @@ export function ErsDashboard() {
               sessionId,
               alertType: ev.alertType,
               severity: "critical",
-              neckAngleDeg: curMetrics.neckAngleDeg,
+              neckAngleDeg: curMetrics.neckAngleDeg ?? 0,
               shoulderTiltDeg: curMetrics.shoulderTiltDeg,
               torsoAngleDeg: curMetrics.torsoAngleDeg,
               durationSec: badStreakRef.current,
@@ -203,7 +216,7 @@ export function ErsDashboard() {
       baselineHeadDropRef.current = metrics.headDropRatio;
     }
     updateSettings.mutate({
-      baselineNeckAngleDeg: metrics.neckAngleDeg,
+      baselineNeckAngleDeg: metrics.neckAngleDeg ?? 0,
       baselineShoulderTiltDeg: metrics.shoulderTiltDeg,
     });
   };

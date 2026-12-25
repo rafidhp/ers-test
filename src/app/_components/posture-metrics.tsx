@@ -31,7 +31,7 @@ export function PostureMetricsGrid({
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
       <MetricCard
         label="Kemiringan Leher"
-        value={metrics ? metrics.neckAngleDeg : "-"}
+        value={metrics?.neckAngleDeg ?? "-"}
         unit={metrics ? "°" : undefined}
         hint="Ideal mendekati kalibrasi"
         tone={tone}
